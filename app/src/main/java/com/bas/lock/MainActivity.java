@@ -38,7 +38,8 @@ public class MainActivity extends Activity {
     private final Handler timer = new Handler(Looper.getMainLooper());
     private LinearLayout content, prayerRow, notificationsBox, prayerDetailsContainer;
     private TextView prayerSectionTitle;
-    private boolean prayerDetailsExpanded = false;
+    private LocalDate prayerDate;
+    private String highlightedPrayer;
     private ScrollView mainScroll;
     private final Set<String> expandedApps = new HashSet<>();
     private final Set<String> expandedMessageKeys = new HashSet<>();
@@ -95,8 +96,8 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setShowWhenLocked(true);
-        setTurnScreenOn(true);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setTurnScreenOn(false);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(NAVY);
         applyImmersiveNavigationLock();
@@ -109,6 +110,12 @@ public class MainActivity extends Activity {
 
         refreshReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
+                if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                    expandedMessageKeys.clear();
+                    expandedApps.clear();
+                    refreshNotifications();
+                    return;
+                }
                 if ("com.bas.lock.INCOMING_CALL".equals(i.getAction())) {
                     try { finishAndRemoveTask(); } catch (Exception e) { finish(); }
                     return;
@@ -118,6 +125,7 @@ public class MainActivity extends Activity {
         };
         try {
             IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction("com.bas.lock.REFRESH");
             filter.addAction("com.bas.lock.INCOMING_CALL");
             if (Build.VERSION.SDK_INT >= 33) {
@@ -149,15 +157,17 @@ public class MainActivity extends Activity {
         refreshTopWeather(false);
         safeRefreshAll();
         updateLocationName();
-        // Keep the motion sensor off while the prayer details are collapsed.
-        if (prayerDetailsExpanded) startCompass();
+
         if (LocationSupport.permitted(this)) refreshLocation();
         scrollToTop();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) applyImmersiveNavigationLock();
+        if (hasFocus) {
+            applyImmersiveNavigationLock();
+            if (notificationsBox != null) refreshNotifications();
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -295,82 +305,34 @@ public class MainActivity extends Activity {
         locationName.setGravity(Gravity.CENTER);
         locationName.setPadding(0, dp(7), 0, 0);
         content.addView(locationName, new LinearLayout.LayoutParams(-1, -2));
+        locationName.setContentDescription("الموقع، اضغط لتحديثه");
+        locationName.setOnClickListener(v -> {
+            if (!LocationSupport.permitted(this)) {
+                requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION}, 7);
+            } else {
+                refreshLocation();
+                Toast.makeText(this, "جارٍ تحديث الموقع", Toast.LENGTH_SHORT).show();
+            }
+        });
 
         Space s1 = new Space(this); content.addView(s1, new LinearLayout.LayoutParams(1, dp(18)));
 
         LinearLayout prayerCard = card("prayer_alpha", 60);
-        prayerSectionTitle = tv("مواقيت الصلاة  ▾", 19, WHITE, Typeface.BOLD);
+        prayerSectionTitle = tv("مواقيت الصلاة", 19, WHITE, Typeface.BOLD);
         prayerSectionTitle.setGravity(Gravity.RIGHT);
-        prayerSectionTitle.setOnClickListener(v -> togglePrayerDetails());
         prayerCard.addView(prayerSectionTitle);
 
         prayerRow = new LinearLayout(this);
         prayerRow.setOrientation(LinearLayout.HORIZONTAL);
         prayerRow.setGravity(Gravity.CENTER);
         prayerRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        prayerRow.setOnClickListener(v -> togglePrayerDetails());
         prayerCard.addView(prayerRow, new LinearLayout.LayoutParams(-1, -2));
 
-        // Everything except the six displayed times belongs to one collapsible group.
-        prayerDetailsContainer = new LinearLayout(this);
-        prayerDetailsContainer.setOrientation(LinearLayout.VERTICAL);
         nextPrayer = tv("", 18, GOLD, Typeface.BOLD);
         nextPrayer.setGravity(Gravity.CENTER);
-        nextPrayer.setPadding(0, dp(14), 0, dp(3));
-        prayerDetailsContainer.addView(nextPrayer);
-
-        LinearLayout qiblaLine = new LinearLayout(this);
-        qiblaLine.setOrientation(LinearLayout.HORIZONTAL);
-        qiblaLine.setGravity(Gravity.CENTER_VERTICAL);
-        qiblaLine.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        qiblaLine.setPadding(dp(2), dp(12), dp(2), 0);
-
-        qiblaCompass = new QiblaCompassView(this);
-        qiblaCompass.setContentDescription("بوصلة اتجاه القبلة: السهم الذهبي نحو الكعبة، والحرف N يحدد الشمال");
-        qiblaLine.addView(qiblaCompass, new LinearLayout.LayoutParams(dp(120), dp(120)));
-
-        LinearLayout qiblaDetails = new LinearLayout(this);
-        qiblaDetails.setOrientation(LinearLayout.VERTICAL);
-        qiblaDetails.setGravity(Gravity.CENTER_VERTICAL);
-        qiblaDetails.setPadding(dp(10), 0, dp(4), 0);
-        qiblaDegrees = tv("اتجاه القبلة", 15, GOLD, Typeface.BOLD);
-        qiblaDegrees.setGravity(Gravity.RIGHT);
-        qiblaDetails.addView(qiblaDegrees, new LinearLayout.LayoutParams(-1, -2));
-
-        qiblaHeadingLabel = tv("أعلى الهاتف: جارٍ قراءة البوصلة", 12, MUTED, Typeface.NORMAL);
-        qiblaHeadingLabel.setGravity(Gravity.RIGHT);
-        qiblaDetails.addView(qiblaHeadingLabel, new LinearLayout.LayoutParams(-1, -2));
-
-        qiblaStatus = tv("جارٍ تحديد اتجاه الهاتف...", 13, WHITE, Typeface.BOLD);
-        qiblaStatus.setGravity(Gravity.RIGHT);
-        qiblaStatus.setPadding(0, dp(7), 0, 0);
-        qiblaDetails.addView(qiblaStatus, new LinearLayout.LayoutParams(-1, -2));
-
-        TextView qiblaHint = tv("السهم الذهبي = القبلة • N = الشمال. أمسك الهاتف مستويًا.", 11, MUTED, Typeface.NORMAL);
-        qiblaHint.setGravity(Gravity.RIGHT);
-        qiblaHint.setPadding(0, dp(6), 0, 0);
-        qiblaDetails.addView(qiblaHint, new LinearLayout.LayoutParams(-1, -2));
-
-        TextView refreshQiblaLocation = pill("تحديث الموقع", false);
-        refreshQiblaLocation.setOnClickListener(v -> {
-            if (!LocationSupport.permitted(this)) {
-                requestPermissions(new String[]{
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                }, 7);
-            } else {
-                refreshLocation();
-                Toast.makeText(this, "جارٍ تحديث الموقع؛ تحقق من اسم المدينة أعلى الشاشة",
-                        Toast.LENGTH_SHORT).show();
-            }
-        });
-        qiblaDetails.addView(refreshQiblaLocation,
-                new LinearLayout.LayoutParams(-1, -2));
-        qiblaLine.addView(qiblaDetails, new LinearLayout.LayoutParams(0, -2, 1f));
-        prayerDetailsContainer.addView(qiblaLine, new LinearLayout.LayoutParams(-1, -2));
-        prayerCard.addView(prayerDetailsContainer, new LinearLayout.LayoutParams(-1, -2));
-        updatePrayerDetailsVisibility();
-        updateQiblaDirection();
+        nextPrayer.setPadding(0, dp(8), 0, dp(3));
+        prayerCard.addView(nextPrayer, new LinearLayout.LayoutParams(-1, -2));
 
         content.addView(prayerCard, new LinearLayout.LayoutParams(-1, -2));
 
@@ -738,6 +700,7 @@ public class MainActivity extends Activity {
 
     private void computePrayerTimes() {
         LocalDate today = LocalDate.now();
+        prayerDate = today;
         boolean ramadan = false;
         try { ramadan = HijrahDate.from(today).get(ChronoField.MONTH_OF_YEAR) == 9; } catch (Exception ignored) {}
         times = PrayerTimesCalculator.calculate(today, lat, lon, ZoneId.systemDefault(), ramadan);
@@ -755,40 +718,12 @@ public class MainActivity extends Activity {
                 base.isha.plusMinutes(p.getInt("offset_isha", 0)));
     }
 
-    private void togglePrayerDetails() {
-        prayerDetailsExpanded = !prayerDetailsExpanded;
-        updatePrayerDetailsVisibility();
-        if (prayerDetailsExpanded) {
-            updateQiblaDirection();
-            startCompass();
-        } else {
-            if (sensorManager != null) sensorManager.unregisterListener(compassListener);
-            currentTrueHeading = Double.NaN;
-        }
-    }
-
-    private void updatePrayerDetailsVisibility() {
-        if (prayerDetailsContainer != null) {
-            prayerDetailsContainer.setVisibility(prayerDetailsExpanded ? View.VISIBLE : View.GONE);
-        }
-        if (prayerSectionTitle != null) {
-            prayerSectionTitle.setText(prayerDetailsExpanded ? "مواقيت الصلاة  ▴" : "مواقيت الصلاة  ▾");
-            prayerSectionTitle.setContentDescription(prayerDetailsExpanded
-                    ? "مواقيت الصلاة، اضغط لإخفاء الصلاة القادمة والقبلة وتحديث الموقع"
-                    : "مواقيت الصلاة، اضغط لعرض الصلاة القادمة والقبلة وتحديث الموقع");
-        }
-        if (prayerRow != null) {
-            prayerRow.setContentDescription(prayerDetailsExpanded
-                    ? "اضغط على مواقيت الصلاة لإخفاء التفاصيل"
-                    : "اضغط على مواقيت الصلاة لإظهار التفاصيل");
-        }
-    }
-
     private void renderPrayerTimes() {
         prayerRow.removeAllViews();
         Map<String, ZonedDateTime> map = times.asMap();
         ZonedDateTime now = ZonedDateTime.now();
         String next = getNextPrayerName(now);
+        highlightedPrayer = next;
         for (Map.Entry<String, ZonedDateTime> e : map.entrySet()) {
             LinearLayout cell = new LinearLayout(this); cell.setOrientation(LinearLayout.VERTICAL); cell.setGravity(Gravity.CENTER);
             int color = e.getKey().equals(next) ? GOLD : WHITE;
@@ -811,9 +746,14 @@ public class MainActivity extends Activity {
             hijriLine.setText(arabicDigits(String.valueOf(d)) + " " + hm[m-1] + " " + arabicDigits(String.valueOf(y)) + " هـ");
         } catch (Exception ignored) { hijriLine.setText(""); }
 
+        if (times == null || !now.toLocalDate().equals(prayerDate)) {
+            computePrayerTimes();
+            renderPrayerTimes();
+        }
         String name = getNextPrayerName(now);
+        if (!name.equals(highlightedPrayer)) renderPrayerTimes();
         ZonedDateTime target = getPrayer(name);
-        if (target == null || target.isBefore(now)) {
+        if (target == null || !target.isAfter(now)) {
             LocalDate tomorrowDate = LocalDate.now().plusDays(1);
             boolean ramadan = false;
             try { ramadan = HijrahDate.from(tomorrowDate).get(ChronoField.MONTH_OF_YEAR) == 9; } catch (Exception ignored) {}
@@ -822,9 +762,10 @@ public class MainActivity extends Activity {
             name = "الفجر"; target = tomorrow.fajr;
         }
         Duration d = Duration.between(now, target);
-        long totalMin = Math.max(0, d.toMinutes());
+        long totalMin = Math.max(0, (d.getSeconds() + 59) / 60);
         long h = totalMin / 60, m = totalMin % 60;
-        nextPrayer.setText("الصلاة القادمة: " + name + " — بعد " + arabicDigits(h + ":" + String.format(Locale.US, "%02d", m)));
+        nextPrayer.setText("الصلاة القادمة: " + name + "  " + formatTime(target)
+                + "\nالمتبقي: " + arabicDigits(h + ":" + String.format(Locale.US, "%02d", m)));
     }
 
     private String getNextPrayerName(ZonedDateTime now) {
@@ -942,7 +883,7 @@ public class MainActivity extends Activity {
                 for (NotificationStore.Item x : groupItems) {
                     boolean messageExpanded = expandedMessageKeys.contains(x.key);
                     LinearLayout row = buildNotificationRow(x, locked, showUnlockedText, messageExpanded);
-                    attachMessageGestures(row, x.key, () -> dismissNotification(x.key));
+                    attachSwipeDismiss(row, () -> dismissNotification(x.key));
                     group.addView(row);
                 }
             }
@@ -950,7 +891,7 @@ public class MainActivity extends Activity {
             notificationsBox.addView(group);
         }
 
-        TextView hint = tv("اضغط على التطبيق لعرض إشعاراته. اسحب الرسالة للأسفل لقراءة محتواها، وللأعلى لطيّها، ويمينًا أو يسارًا لإغلاقها.", 11, MUTED, Typeface.NORMAL);
+        TextView hint = tv("اضغط على التطبيق لعرض إشعاراته. اضغط على الرسالة لقراءتها، ثم اضغط مرة أخرى لفتحها في تطبيقها. اسحب يمينًا أو يسارًا لإغلاقها.", 11, MUTED, Typeface.NORMAL);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(8), dp(12), dp(8), dp(3));
         notificationsBox.addView(hint);
@@ -999,14 +940,14 @@ public class MainActivity extends Activity {
 
         if (messageExpanded) {
             TextView state = tv(canReveal
-                    ? "↑ اسحب للأعلى لطي الرسالة"
-                    : "عرض محتوى الرسائل على شاشة القفل متوقف من الإعدادات",
+                    ? "اضغط مرة أخرى لفتح الرسالة في التطبيق"
+                    : "المعاينة متوقفة؛ اضغط مرة أخرى لفتح الرسالة بعد فتح القفل",
                     10, GOLD, Typeface.BOLD);
             state.setGravity(Gravity.RIGHT);
             state.setPadding(0, dp(5), 0, 0);
             row.addView(state);
         } else {
-            TextView state = tv("↓ اسحب للأسفل لعرض الرسالة", 10, MUTED, Typeface.NORMAL);
+            TextView state = tv("اضغط لعرض الرسالة", 10, MUTED, Typeface.NORMAL);
             state.setGravity(Gravity.RIGHT);
             state.setPadding(0, dp(4), 0, 0);
             row.addView(state);
@@ -1031,10 +972,11 @@ public class MainActivity extends Activity {
         row.addView(controls);
 
         row.setOnClickListener(v -> {
-            try {
-                Intent launch = getPackageManager().getLaunchIntentForPackage(x.pkg);
-                if (launch != null) startActivity(launch);
-            } catch (Exception ignored) {}
+            if (expandedMessageKeys.add(x.key)) {
+                refreshNotifications();
+            } else {
+                openNotificationSecurely(x);
+            }
         });
 
         return row;
@@ -1061,58 +1003,60 @@ public class MainActivity extends Activity {
         refreshNotifications();
     }
 
-    private void attachMessageGestures(View view, String key, Runnable onDismiss) {
-        final float[] downX = new float[1];
-        final float[] downY = new float[1];
-        view.setOnTouchListener((v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downX[0] = event.getRawX();
-                    downY[0] = event.getRawY();
-                    v.setTranslationX(0f);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    float dx = event.getRawX() - downX[0];
-                    float dy = event.getRawY() - downY[0];
-                    if (Math.abs(dx) > Math.abs(dy)) {
-                        v.setTranslationX(dx * 0.65f);
-                        v.setAlpha(Math.max(0.35f, 1f - Math.abs(dx) / Math.max(1f, v.getWidth())));
+    private void openNotificationSecurely(NotificationStore.Item item) {
+        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (km != null && km.isKeyguardLocked()) {
+            try {
+                km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+                    @Override public void onDismissSucceeded() {
+                        if (!isFinishing() && !isDestroyed()) launchNotification(item);
                     }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    float totalDx = event.getRawX() - downX[0];
-                    float totalDy = event.getRawY() - downY[0];
-
-                    if (Math.abs(totalDx) > dp(90) && Math.abs(totalDx) > Math.abs(totalDy) * 1.2f) {
-                        v.animate().translationX(totalDx > 0 ? v.getWidth() : -v.getWidth())
-                                .alpha(0f).setDuration(140).withEndAction(onDismiss).start();
-                        return true;
+                    @Override public void onDismissError() {
+                        Toast.makeText(MainActivity.this, "افتح قفل الجهاز أولًا", Toast.LENGTH_SHORT).show();
                     }
-
-                    v.animate().translationX(0f).alpha(1f).setDuration(100).start();
-
-                    if (totalDy > dp(55) && Math.abs(totalDy) > Math.abs(totalDx) * 1.1f) {
-                        expandedMessageKeys.add(key);
-                        refreshNotifications();
-                        return true;
-                    }
-
-                    if (totalDy < -dp(55) && Math.abs(totalDy) > Math.abs(totalDx) * 1.1f) {
-                        expandedMessageKeys.remove(key);
-                        refreshNotifications();
-                        return true;
-                    }
-
-                    if (Math.abs(totalDx) < dp(12) && Math.abs(totalDy) < dp(12)) {
-                        v.performClick();
-                    }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    v.animate().translationX(0f).alpha(1f).setDuration(100).start();
-                    return true;
+                });
+            } catch (Exception e) {
+                Toast.makeText(this, "افتح قفل الجهاز أولًا", Toast.LENGTH_SHORT).show();
             }
-            return false;
-        });
+            return;
+        }
+        launchNotification(item);
+    }
+
+    private void launchNotification(NotificationStore.Item item) {
+        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (km != null && km.isDeviceLocked()) return;
+        PendingIntent pending = BasNotificationListener.findContentIntent(item.key, item.pkg);
+        if (pending != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    ActivityOptions options = ActivityOptions.makeBasic();
+                    options.setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                    pending.send(this, 0, null, null, null, null, options.toBundle());
+                } else {
+                    pending.send();
+                }
+                expandedMessageKeys.remove(item.key);
+                refreshNotifications();
+                return;
+            } catch (Exception ignored) {}
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                startIntentSender(getPackageManager().getLaunchIntentSenderForPackage(item.pkg),
+                        null, 0, 0, 0);
+            } else {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(item.pkg);
+                if (launch == null) throw new ActivityNotFoundException();
+                startActivity(launch);
+            }
+            expandedMessageKeys.remove(item.key);
+            refreshNotifications();
+            Toast.makeText(this, "تم فتح التطبيق؛ تعذر الوصول المباشر للرسالة", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "تعذر فتح الرسالة أو التطبيق", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void attachSwipeDismiss(View view, Runnable onDismiss) {

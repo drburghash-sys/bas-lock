@@ -91,7 +91,7 @@ public class SettingsActivity extends Activity {
                 "لن يعمل تلقائيًا إلا بعد منح الوصول إلى الإشعارات و«الظهور فوق التطبيقات».");
         addToggle("إظهار نص الإشعار بعد فتح الجهاز", "show_text_unlocked", true,
                 "أثناء قفل الجهاز لا يعرض BAS Lock 2 نص الإشعار الكامل إلا عند السحب للأسفل.");
-        addToggle("السحب لعرض محتوى الرسائل على شاشة القفل", "lock_message_preview", true,
+        addToggle("الضغط لعرض محتوى الرسائل على شاشة القفل", "lock_message_preview", true,
                 "عند تفعيله يمكن قراءة محتوى WhatsApp والرسائل النصية والبريد من الإشعار نفسه دون فتح التطبيق. أي شخص يرى شاشة القفل قد يرى هذا المحتوى.");
 
         TextView removeOld = button("إزالة BAS Lock القديم");
@@ -370,7 +370,7 @@ public class SettingsActivity extends Activity {
         update.setOnClickListener(v -> refreshLocationFromSettings());
         box.addView(update);
 
-        TextView note = tv("يحفظ التطبيق اسم المدينة والإحداثيات ويستخدمها لحساب الصلاة والقبلة. إذا لم يتوفر تحديد الموقع تُعرض الإحداثيات المحفوظة، أو تُستخدم تبوك لأول تشغيل فقط.", 11, MUTED, Typeface.NORMAL);
+        TextView note = tv("يحفظ التطبيق اسم المدينة والإحداثيات ويستخدمها لحساب مواقيت الصلاة. إذا لم يتوفر تحديد الموقع تُعرض الإحداثيات المحفوظة، أو تُستخدم تبوك لأول تشغيل فقط.", 11, MUTED, Typeface.NORMAL);
         note.setPadding(0,dp(7),0,0);
         box.addView(note);
 

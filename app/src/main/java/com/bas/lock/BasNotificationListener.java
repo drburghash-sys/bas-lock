@@ -17,10 +17,11 @@ public class BasNotificationListener extends NotificationListenerService {
     private BroadcastReceiver commandReceiver;
     private WindowManager overlayManager;
     private View wakeAnchor;
-    private final android.os.Handler wakeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static BasNotificationListener connectedListener;
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
+        connectedListener = this;
         if (Build.VERSION.SDK_INT >= 31) {
             try {
                 migrateNotificationFilter(
@@ -36,6 +37,8 @@ public class BasNotificationListener extends NotificationListenerService {
             screenReceiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (!Intent.ACTION_SCREEN_ON.equals(intent.getAction())) return;
+                    android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                    if (power == null || !power.isInteractive()) return;
                     boolean enabled = getSharedPreferences("bas_lock_settings", MODE_PRIVATE)
                             .getBoolean("auto_show", true);
                     if (!enabled) return;
@@ -44,10 +47,7 @@ public class BasNotificationListener extends NotificationListenerService {
                     KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
                     if (km == null || !km.isKeyguardLocked()) return;
                     bringLockScreenForward();
-                    wakeHandler.postDelayed(() -> {
-                        KeyguardManager km2 = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-                        if (km2 != null && km2.isKeyguardLocked()) bringLockScreenForward();
-                    }, 220);
+
                 }
             };
             IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
@@ -93,6 +93,30 @@ public class BasNotificationListener extends NotificationListenerService {
         syncActive();
     }
 
+    @Override public void onListenerDisconnected() {
+        if (connectedListener == this) connectedListener = null;
+        if (screenReceiver != null) {
+            try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
+            screenReceiver = null;
+        }
+        removeWakeAnchor();
+        super.onListenerDisconnected();
+    }
+
+    static android.app.PendingIntent findContentIntent(String key, String pkg) {
+        BasNotificationListener listener = connectedListener;
+        if (listener == null || key == null || pkg == null) return null;
+        try {
+            StatusBarNotification[] active = listener.getActiveNotifications(new String[]{key});
+            if (active != null) for (StatusBarNotification item : active) {
+                if (item != null && key.equals(item.getKey()) && pkg.equals(item.getPackageName())) {
+                    return item.getNotification().contentIntent;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     @Override public void onDestroy() {
         if (screenReceiver != null) {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
@@ -102,7 +126,7 @@ public class BasNotificationListener extends NotificationListenerService {
             try { unregisterReceiver(commandReceiver); } catch (Exception ignored) {}
             commandReceiver = null;
         }
-        wakeHandler.removeCallbacksAndMessages(null);
+        if (connectedListener == this) connectedListener = null;
         removeWakeAnchor();
         super.onDestroy();
     }
@@ -193,6 +217,8 @@ public class BasNotificationListener extends NotificationListenerService {
 
     private void bringLockScreenForward() {
         try {
+            android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (power == null || !power.isInteractive()) return;
             ensureWakeAnchor();
             Intent i = new Intent(this, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
